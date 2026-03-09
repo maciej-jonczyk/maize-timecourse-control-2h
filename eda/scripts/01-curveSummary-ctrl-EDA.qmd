@@ -1,0 +1,832 @@
+---
+title: "Explorative Data Analysis - curve and control"
+format: html
+date: "2026-03-05"
+execute:
+  echo: false
+  fig-format: png
+  fig.dpi: 600
+---
+
+Built with R version `r getRversion()`
+
+Exploratory analysis of joined curve and control data. Part 2. - summarized curve data.
+
+Sampling:
+
+|exp|factor|values|
+|:---:|:---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+|curve|timepoint|1|2|3|4|5|6|7|8|9|10|11|12|
+||pool-time|1|1|1|1|2|2|2|2|3|3|3|3|
+||hour|18|20|22|24|2|4|6|8|10|12|14|16|
+|control|pool-time|1|1|1|1|2|2|2|2|3|3|3|3|
+||hours|18-01|18-01|18-01|18-01|02-09|02-09|02-09|02-09|10-17|10-17|10-17|10-17|
+
+# Data preparation
+
+## Environment cleaning and set-up
+
+```{r}
+#| output: false
+#| message: false
+# Set working directory
+# setwd("/media/mj/ANTIX-LIVE/project1-ctrl-stat/scripts")
+
+rm(list=ls())
+```
+
+
+```{r}
+#| eval: false
+#| output: false
+#| message: false
+# Install required packages
+## From Bioconductor
+if (!require("BiocManager", quietly = TRUE))
+    install.packages("BiocManager")
+
+BiocManager::install("GenomicRanges")
+BiocManager::install("DESeq2")
+BiocManager::install("genefilter")
+BiocManager::install("apeglm")
+
+## From CRAN
+install.packages("pheatmap")
+install.packages("RColorBrewer") # color palettes, somehow limited
+# Palettes
+# https://r-graph-gallery.com/38-rcolorbrewers-palettes.html
+install.packages("viridis")
+install.packages("PoiClaClu")
+install.packages("glmpca")
+install.packages("ggplot2")
+install.packages("dplyr")
+install.packages("paletteer") # more color palettes, including colorblind-friendly ones
+# Palettes
+# https://r-charts.com/color-palettes/
+```
+
+## Load data
+
+Loading of count data and metadata.
+```{r}
+load("rdata-saved/curve-ctrl_data.RDa")
+```
+
+# Summarized-data level analysis
+
+## Summarize data for curve
+
+```{r summarize}
+#| include: false
+library(DESeq2)
+library(dplyr)
+library("GenomicRanges")
+load("../../../project1-stat/input-data/rdata/ranges.RDa")
+
+# make new variable for summarization
+curve.coldata3 <- curve.coldata2 |>
+  mutate(group = paste0(substr(tissue, 1, 1), substr(line, 1, 2), rep, time))
+
+# make factors
+curve.coldata3 <- curve.coldata3 |>
+  mutate(across(c(tissue, line, rep, time, experiment, group), as.factor))
+
+# make dds and summarize data by group
+curve.dds <- DESeqDataSetFromMatrix(countData=curve.cts2, colData=curve.coldata3, rowRanges=gzakresy, design= ~ tissue+line+time)
+
+# SUM
+curve.dds.sum <- collapseReplicates(curve.dds, groupby=curve.dds$group, renameCols=TRUE)
+
+source("collapseRepsMean.r")
+
+# MEAN
+curve.dds.mean <- collapseRepsMean(curve.dds, groupby=curve.dds$group, renameCols=TRUE)
+
+# o modelu
+# https://www.biostars.org/p/9613049/#9613059
+# https://master.bioconductor.org/packages/release/workflows/vignettes/rnaseqGene/inst/doc/rnaseqGene.html#time-course-experiments
+```
+
+```{r checks}
+#| eval: false
+## sum
+# select 3 random genes
+counts(curve.dds.sum)[sample(nrow(counts(curve.dds.sum)), 3), ]
+# what are count rownames of chosen group?
+x = subset(curve.coldata3, group == "sa523")
+# what are count sum of respective columns?
+counts(curve.dds.sum)["Zm00001eb229640", "sa523"]
+# what are source count values?
+curve.cts2["Zm00001eb039440", rownames(x)]
+# what are sum
+apply(curve.cts2["Zm00001eb039440", rownames(x)], 1, sum)
+
+## mean
+# the same code but instead of "sum" "mean" is used
+```
+
+## Create DEseq Data Sets
+
+```{r dds-SUM}
+#| include: false
+#| output: false
+# Join both projects without modyfying curve data yet
+cts.sum = counts(curve.dds.sum)
+coldata.sum = as.data.frame(colData(curve.dds.sum))
+coldata.sum <- coldata.sum[ , !names(coldata.sum) %in% "group"]
+
+# coldata
+coldata.sum2=rbind(ctrl.coldata2, coldata.sum)
+
+# make factors
+library(dplyr)
+
+coldata.sum2 <- coldata.sum2 |>
+  mutate(across(c(tissue, line, rep, time, experiment), as.factor))
+str(coldata.sum2)
+
+# counts
+ctrl.cts2 = as.matrix(ctrl.cts2)
+
+cts.sum2 = cbind(ctrl.cts2, cts.sum)
+
+# check
+all(rownames(coldata.sum2) %in% colnames(cts.sum2))
+all(rownames(coldata.sum2) == colnames(cts.sum2))
+
+# save objects for later use
+save(coldata.sum2, cts.sum2, file="rdata-saved/curve-ctrl_SUM_data.RDa")
+```
+
+```{r dds-MEAN}
+# Join both projects without modyfying curve data yet
+cts.mean = counts(curve.dds.mean)
+coldata.mean = as.data.frame(colData(curve.dds.mean))
+coldata.mean <- coldata.mean[ , !names(coldata.mean) %in% "group"]
+
+# coldata
+coldata.mean2=rbind(ctrl.coldata2, coldata.mean)
+
+# make factors
+library(dplyr)
+
+coldata.mean2 <- coldata.mean2 |>
+  mutate(across(c(tissue, line, rep, time, experiment), as.factor))
+str(coldata.mean2)
+
+# counts
+#ctrl.cts2 = as.matrix(ctrl.cts2)
+
+cts.mean2 = cbind(ctrl.cts2, cts.mean)
+
+# check
+all(rownames(coldata.mean2) %in% colnames(cts.mean2))
+all(rownames(coldata.mean2) == colnames(cts.mean2))
+
+# save objects for later use
+save(coldata.mean2, cts.mean2, file="rdata-saved/curve-ctrl_MEAN_data.RDa")
+```
+
+```{r dds, cache=TRUE}
+library("DESeq2")
+# create dataset, design included only for command completeness, different will be used
+# SUM
+dds.sum = DESeqDataSetFromMatrix(countData=cts.sum2, colData=coldata.sum2, rowRanges=gzakresy, design= ~ tissue+line+time)
+# MEAN
+dds.mean = DESeqDataSetFromMatrix(countData=cts.mean2, colData=coldata.mean2, rowRanges=gzakresy, design= ~ tissue+line+time)
+
+# cleanup
+keep <- c("dds.sum", "dds.mean")
+rm(list = setdiff(ls(), keep))
+```
+
+# EDA for SUM
+
+## Pre-filtering
+
+```{r filter, cache=TRUE}
+#| output: false
+# keeping genes having at least 3 samples with a count of 10 or higher
+keep <- rowSums(counts(dds.sum) >= 10) >= 3
+dds.sum.f <- dds.sum[keep,]
+dim(dds.sum.f)
+
+# what percent of genes remained?
+100*(dim(dds.sum.f)[1]/dim(dds.sum)[1])
+```
+
+::: {.callout-important title="Advice from Peter Langfelder (WGCNA creator)"}
+I would normalize and transform the data using
+`varianceStabilizingTransformation` from `DESeq2`, then cluster samples
+and/or calculate latent factors such as principal components or
+Surrogate Variables (R package `sva`) and see whether sequencing depth
+has a large effect (whether it correlates with the leading latent
+factors). If it does not, I would not worry about it; if it does, you
+can try to adjust the data but it's questionable whether linear models
+are a suitable way to model the effect of sequencing depth that
+remains after normalization.
+:::
+
+## Normalization
+
+According to [post](https://www.biostars.org/p/459013/#459016) `varianceStabilizingTransformation` not `vst` is used. Design is provided here only because it is required in `dds` object. Here full data are explored but eventually it will be analyzed separately by tissue. Also, it makes no sense using `blind=FALSE` here.
+
+```{r normalize, cache=TRUE}
+vsd.sum = varianceStabilizingTransformation(dds.sum.f, blind=TRUE)
+```
+
+```{r packages-visual}
+#| output: false
+#| message: false
+library(pheatmap)
+library(RColorBrewer)
+library(viridis)
+library(PoiClaClu)
+library(DESeq2)
+library(ggplot2)
+library(paletteer)
+```
+
+## Heatmaps
+
+```{r dists, cache=TRUE}
+#| output: false
+#| message: false
+sampleDists <- dist(t(assay(vsd.sum)))
+sampleDistMatrix <- as.matrix( sampleDists )
+```
+
+### Basic heatmaps
+
+```{r heat-basic, fig.width=26, fig.height=24}
+#| eval: false
+rownames(sampleDistMatrix) <- paste(vsd.sum$tissue, vsd.sum$line) #paste( vsd.sum$experiment, vsd.sum$tissue, vsd.sum$line, vsd.sum$time, vsd.sum$rep, sep = " - " )
+colnames(sampleDistMatrix) <- NULL
+colors <- colorRampPalette( rev(brewer.pal(9, "Blues")) )(255)
+png("heat.png", width=50, height=50, units="cm", res=150)
+pheatmap(sampleDistMatrix,
+         clustering_distance_rows = sampleDists,
+         clustering_distance_cols = sampleDists,
+         col = colors)
+dev.off()
+```
+
+### Heatmaps with color annotation
+
+**Tissue, inbred line, experiment**
+
+```{r heat-1, fig.width=12, fig.height=12, fig.dpi=600}
+# names
+rownames(sampleDistMatrix) <- colnames(vsd.sum)
+colnames(sampleDistMatrix) <- colnames(vsd.sum)
+
+# Przygotowanie adnotacji z posortowanymi timepoints
+annotation_col <- data.frame(
+  tiss = vsd.sum$tissue,
+  line = vsd.sum$line,
+  expt = vsd.sum$experiment
+)
+rownames(annotation_col) <- colnames(vsd.sum)
+
+# colors for experiments
+exp_colors <- c("#006666","#009999","#00CCCC","#FFE6CC")
+
+tiss_colors <- c("#9CCC65","#FFEE58")
+
+# Skonfiguruj nazwy kolorów
+exp_colors <- setNames(exp_colors, unique(vsd.sum$experiment))
+
+tiss_colors <- setNames(tiss_colors, unique(vsd.sum$tissue))
+
+# Skonfiguruj kolory adnotacji
+ann_colors <- list(
+  tiss = tiss_colors,
+  line = setNames(brewer.pal(length(unique(vsd.sum$line)), "Accent"), unique(vsd.sum$line)),
+  expt = exp_colors
+)
+
+# Kolory dla heatmapy
+heatmap_colors <- colorRampPalette(rev(brewer.pal(9, "Blues")))(255)
+
+# Kreowanie heatmapy
+pheatmap(sampleDistMatrix,
+         clustering_distance_rows = sampleDists,
+         clustering_distance_cols = sampleDists,
+         col = heatmap_colors,
+         annotation_col = annotation_col,
+         annotation_row = annotation_col,
+         annotation_colors = ann_colors,
+         show_rownames = FALSE,
+         show_colnames = FALSE)
+```
+
+**Inbred line, replication (day), time of day**
+
+```{r heat-2, fig.width=12, fig.height=12, fig.dpi=600}
+# names
+rownames(sampleDistMatrix) <- colnames(vsd.sum)
+colnames(sampleDistMatrix) <- colnames(vsd.sum)
+
+# Przygotowanie adnotacji z posortowanymi timepoints
+annotation_col <- data.frame(
+  line = vsd.sum$line,
+  rep = vsd.sum$rep,
+  time = vsd.sum$time
+)
+rownames(annotation_col) <- colnames(vsd.sum)
+
+# colors for experiments
+rep_colors <- c("#CFCFCF","#A5ACAF","#414451")
+time_colors <- c("#99FFFF","#66E5FF","#0099CC")
+
+# Skonfiguruj nazwy kolorów
+rep_colors <- setNames(rep_colors, unique(vsd.sum$rep))
+time_colors <- setNames(time_colors, unique(vsd.sum$time))
+
+# Skonfiguruj kolory adnotacji
+ann_colors <- list(
+  line = setNames(brewer.pal(length(unique(vsd.sum$line)), "Accent"), unique(vsd.sum$line)),
+  rep = rep_colors,
+  time = time_colors
+)
+
+# Kolory dla heatmapy
+heatmap_colors <- colorRampPalette(rev(brewer.pal(9, "Blues")))(255)
+
+# Kreowanie heatmapy
+pheatmap(sampleDistMatrix,
+         clustering_distance_rows = sampleDists,
+         clustering_distance_cols = sampleDists,
+         col = heatmap_colors,
+         annotation_col = annotation_col,
+         annotation_row = annotation_col,
+         annotation_colors = ann_colors,
+         show_rownames = FALSE,
+         show_colnames = FALSE)
+```
+
+Clustering by time in leaf is visible.
+
+
+### PCA plots
+
+**Tissue**
+
+Dataset is partitioned primarily by tissue
+```{r pca-tissue, cache=TRUE}
+#| warning: false
+plotPCA(vsd.sum, intgroup = c("tissue"), ntop=33000) +
+  ggtitle("PCA – color by tissue") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+**Inbred line**
+
+Separation by line is also visible in PC2
+```{r pca-line, cache=TRUE}
+plotPCA(vsd.sum, intgroup = c("line"), ntop=33000) +
+  ggtitle("PCA – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+Neither of remaining factors (timepoint, virtual pooling time, replication (day)) separate samples so the corresponding plots are not shown.
+
+```{r pca-rep, cache=TRUE}
+#| eval: false
+#| include: false
+plotPCA(vsd.sum, intgroup = c("rep"), ntop=33000) +
+  ggtitle("PCA – color by replication (day)") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+```{r pca-time, cache=TRUE}
+#| eval: false
+#| include: false
+plotPCA(vsd.sum, intgroup = c("time"), ntop=33000) +
+  ggtitle("PCA – color by time") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+```{r pca-exp, cache=TRUE}
+#| eval: false
+#| include: false
+plotPCA(vsd.sum, intgroup = c("experiment"), ntop=33000) +
+  ggtitle("PCA – color by experiment") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+Experiment, time, and replication (day) do not separate samples so corresponding plots are not shown.
+
+## Splitting of data by tissue
+
+```{r split-data, cache=TRUE}
+#| output: false
+# https://bioconductor.org/packages/devel/bioc/vignettes/SummarizedExperiment/inst/doc/SummarizedExperiment.html#subsetting
+vsd.sum.leaf=vsd.sum[, vsd.sum$tissue == 'leaf']
+vsd.sum.sam=vsd.sum[, vsd.sum$tissue == 'sam']
+
+# check
+dim(vsd.sum.leaf)
+dim(vsd.sum.sam)
+```
+
+## PCA plots by tissue
+
+**Inbred line**
+
+```{r pca-line-tiss, cache=TRUE}
+#| layout-ncol: 2
+plotPCA(vsd.sum.leaf, intgroup = c("line"), ntop=33000) +
+  ggtitle("PCA for leaf – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(vsd.sum.sam, intgroup = c("line"), ntop=33000) +
+  ggtitle("PCA for sam – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+a554 and s84 are close in both tissues with almost no distance in sam. Also there is "outlier" for a554 in leaf.
+
+<!-- **Time** -->
+
+```{r pca-time-tiss, cache=TRUE}
+#| eval: false
+#| include: false
+#| layout-ncol: 2
+plotPCA(vsd.sum.leaf, intgroup = c("time"), ntop=33000) +
+  ggtitle("PCA for leaf – color by time") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(vsd.sum.sam, intgroup = c("time"), ntop=33000) +
+  ggtitle("PCA for sam – color by time") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+<!-- **Replication (day)** -->
+
+```{r pca-rep-tiss, cache=TRUE}
+#| eval: false
+#| include: false
+#| layout-ncol: 2
+plotPCA(vsd.sum.leaf, intgroup = c("rep"), ntop=33000) +
+  ggtitle("PCA for leaf – color by replication (day)") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(vsd.sum.sam, intgroup = c("rep"), ntop=33000) +
+  ggtitle("PCA for sam – color by replication (day)") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+<!-- **Experiment** -->
+
+```{r pca-exp-tiss, cache=TRUE}
+#| eval: false
+#| include: false
+#| layout-ncol: 2
+plotPCA(vsd.sum.leaf, intgroup = c("experiment"), ntop=33000) +
+  ggtitle("PCA for leaf – color by experiment") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(vsd.sum.sam, intgroup = c("experiment"), ntop=33000) +
+  ggtitle("PCA for sam – color by experiment") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+Neither of remaining factors (time, replication (day), experiment) are separating samples so they are not shown.
+
+**Inbred line, PC 2 and 3**
+
+It is noteworthy, that variance of PC3 is not very smaller than that of PC2.
+
+```{r pca23-line, cache=TRUE}
+#| layout-ncol: 2
+plotPCA(vsd.sum.leaf, intgroup = c("line"), ntop=33000, pcs=2:3) +
+  ggtitle("PCA for leaf PC 2 & 3 – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(vsd.sum.sam, intgroup = c("line"), ntop=33000, pcs=2:3) +
+  ggtitle("PCA for sam PC 2 & 3 – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+**Inbred line, PC 3 and 4**
+
+PC4 explains 4% of variance in SAM and 7% in leaf.
+```{r pca34-line, cache=TRUE}
+#| eval: false
+#| include: false
+#| layout-ncol: 2
+plotPCA(vsd.sum.leaf, intgroup = c("line"), ntop=33000, pcs=3:4) +
+  ggtitle("PCA for leaf PC 3 & 4 – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(vsd.sum.sam, intgroup = c("line"), ntop=33000, pcs=3:4) +
+  ggtitle("PCA for sam PC 3 & 4 – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+# EDA for MEAN
+
+## Pre-filtering
+
+```{r clean-mn}
+keep <- "dds.mean"
+rm(list = setdiff(ls(), keep))
+```
+
+```{r filter-mn, cache=TRUE}
+#| output: false
+# keeping genes having at least 3 samples with a count of 10 or higher
+keep <- rowSums(counts(dds.mean) >= 10) >= 3
+dds.mean.f <- dds.mean[keep,]
+dim(dds.mean.f)
+
+# what percent of genes remained?
+100*(dim(dds.mean.f)[1]/dim(dds.mean)[1])
+```
+
+## Normalization
+
+According to [post](https://www.biostars.org/p/459013/#459016) `varianceStabilizingTransformation` not `vst` is used. Design is provided here only because it is required in `dds` object. Here full data are explored but eventually it will be analyzed separately by tissue. Also, it makes no sense using `blind=FALSE` here.
+
+```{r normalize-mn, cache=TRUE}
+vsd.mean = varianceStabilizingTransformation(dds.mean.f, blind=TRUE)
+```
+
+```{r packages-visual-mn}
+#| output: false
+#| message: false
+library(pheatmap)
+library(RColorBrewer)
+library(viridis)
+library(PoiClaClu)
+library(DESeq2)
+library(ggplot2)
+library(paletteer)
+```
+
+## Heatmaps
+
+```{r dists-mn, cache=TRUE}
+#| output: false
+#| message: false
+sampleDists <- dist(t(assay(vsd.mean)))
+sampleDistMatrix <- as.matrix( sampleDists )
+```
+
+### Basic heatmaps
+
+```{r heat-basic-mn, fig.width=26, fig.height=24}
+#| eval: false
+rownames(sampleDistMatrix) <- paste(vsd.mean$tissue, vsd.mean$line) #paste( vsd.mean$experiment, vsd.mean$tissue, vsd.mean$line, vsd.mean$time, vsd.mean$rep, sep = " - " )
+colnames(sampleDistMatrix) <- NULL
+colors <- colorRampPalette( rev(brewer.pal(9, "Blues")) )(255)
+png("heat.png", width=50, height=50, units="cm", res=150)
+pheatmap(sampleDistMatrix,
+         clustering_distance_rows = sampleDists,
+         clustering_distance_cols = sampleDists,
+         col = colors)
+dev.off()
+```
+
+### Heatmaps with color annotation
+
+**Tissue, inbred line, experiment**
+
+```{r heat-3, fig.width=12, fig.height=12, fig.dpi=600}
+# names
+rownames(sampleDistMatrix) <- colnames(vsd.mean)
+colnames(sampleDistMatrix) <- colnames(vsd.mean)
+
+# Przygotowanie adnotacji z posortowanymi timepoints
+annotation_col <- data.frame(
+  tiss = vsd.mean$tissue,
+  line = vsd.mean$line,
+  expt = vsd.mean$experiment
+)
+rownames(annotation_col) <- colnames(vsd.mean)
+
+# colors for experiments
+exp_colors <- c("#006666","#009999","#00CCCC","#FFE6CC")
+
+tiss_colors <- c("#9CCC65","#FFEE58")
+
+# Skonfiguruj nazwy kolorów
+exp_colors <- setNames(exp_colors, unique(vsd.mean$experiment))
+
+tiss_colors <- setNames(tiss_colors, unique(vsd.mean$tissue))
+
+# Skonfiguruj kolory adnotacji
+ann_colors <- list(
+  tiss = tiss_colors,
+  line = setNames(brewer.pal(length(unique(vsd.mean$line)), "Accent"), unique(vsd.mean$line)),
+  expt = exp_colors
+)
+
+# Kolory dla heatmapy
+heatmap_colors <- colorRampPalette(rev(brewer.pal(9, "Blues")))(255)
+
+# Kreowanie heatmapy
+pheatmap(sampleDistMatrix,
+         clustering_distance_rows = sampleDists,
+         clustering_distance_cols = sampleDists,
+         col = heatmap_colors,
+         annotation_col = annotation_col,
+         annotation_row = annotation_col,
+         annotation_colors = ann_colors,
+         show_rownames = FALSE,
+         show_colnames = FALSE)
+```
+
+**Inbred line, replication (day), time of day**
+
+```{r heat-4, fig.width=12, fig.height=12, fig.dpi=600}
+# names
+rownames(sampleDistMatrix) <- colnames(vsd.mean)
+colnames(sampleDistMatrix) <- colnames(vsd.mean)
+
+# Przygotowanie adnotacji z posortowanymi timepoints
+annotation_col <- data.frame(
+  line = vsd.mean$line,
+  rep = vsd.mean$rep,
+  time = vsd.mean$time
+)
+rownames(annotation_col) <- colnames(vsd.mean)
+
+# colors for experiments
+rep_colors <- c("#CFCFCF","#A5ACAF","#414451")
+time_colors <- c("#99FFFF","#66E5FF","#0099CC")
+
+# Skonfiguruj nazwy kolorów
+rep_colors <- setNames(rep_colors, unique(vsd.mean$rep))
+time_colors <- setNames(time_colors, unique(vsd.mean$time))
+
+# Skonfiguruj kolory adnotacji
+ann_colors <- list(
+  line = setNames(brewer.pal(length(unique(vsd.mean$line)), "Accent"), unique(vsd.mean$line)),
+  rep = rep_colors,
+  time = time_colors
+)
+
+# Kolory dla heatmapy
+heatmap_colors <- colorRampPalette(rev(brewer.pal(9, "Blues")))(255)
+
+# Kreowanie heatmapy
+pheatmap(sampleDistMatrix,
+         clustering_distance_rows = sampleDists,
+         clustering_distance_cols = sampleDists,
+         col = heatmap_colors,
+         annotation_col = annotation_col,
+         annotation_row = annotation_col,
+         annotation_colors = ann_colors,
+         show_rownames = FALSE,
+         show_colnames = FALSE)
+```
+
+Clustering by time in leaf is visible.
+
+
+### PCA plots
+
+**Tissue**
+
+Dataset is partitioned primarily by tissue
+```{r pca-tissue-mn, cache=TRUE}
+plotPCA(vsd.mean, intgroup = c("tissue"), ntop=33000) +
+  ggtitle("PCA – color by tissue") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+**Inbred line**
+
+Separation by line is also visible in PC2
+```{r pca-line-mn, cache=TRUE}
+plotPCA(vsd.mean, intgroup = c("line"), ntop=33000) +
+  ggtitle("PCA – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+Neither of remaining factors (timepoint, virtual pooling time, replication (day)) separate samples so the corresponding plots are not shown.
+
+
+```{r pca-rep-mn, cache=TRUE}
+#| eval: false
+#| include: false
+plotPCA(vsd.mean, intgroup = c("rep"), ntop=33000) +
+  ggtitle("PCA – color by replication (day)") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+```{r pca-time-mn, cache=TRUE}
+#| eval: false
+#| include: false
+plotPCA(vsd.mean, intgroup = c("time"), ntop=33000) +
+  ggtitle("PCA – color by time") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+```{r pca-exp-mn, cache=TRUE}
+#| eval: false
+#| include: false
+plotPCA(vsd.mean, intgroup = c("experiment"), ntop=33000) +
+  ggtitle("PCA – color by experiment") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+Experiment, time, and replication (day) do not separate samples so corresponding plots are not shown.
+
+## Splitting of data by tissue
+
+```{r split-data-mn, cache=TRUE}
+#| output: false
+# https://bioconductor.org/packages/devel/bioc/vignettes/SummarizedExperiment/inst/doc/SummarizedExperiment.html#subsetting
+vsd.mean.leaf=vsd.mean[, vsd.mean$tissue == 'leaf']
+vsd.mean.sam=vsd.mean[, vsd.mean$tissue == 'sam']
+
+# check
+dim(vsd.mean.leaf)
+dim(vsd.mean.sam)
+```
+
+## PCA plots by tissue
+
+**Inbred line**
+
+```{r pca-line-tiss-mn, cache=TRUE}
+#| layout-ncol: 2
+plotPCA(vsd.mean.leaf, intgroup = c("line"), ntop=33000) +
+  ggtitle("PCA for leaf – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(vsd.mean.sam, intgroup = c("line"), ntop=33000) +
+  ggtitle("PCA for sam – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+a554 and s84 are close in both tissues with almost no distance in sam. Also there is "outlier" for a554 in leaf.
+
+<!-- **Time** -->
+
+```{r pca-time-tiss-mn, cache=TRUE}
+#| eval: false
+#| include: false
+#| layout-ncol: 2
+plotPCA(vsd.mean.leaf, intgroup = c("time"), ntop=33000) +
+  ggtitle("PCA for leaf – color by time") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(vsd.mean.sam, intgroup = c("time"), ntop=33000) +
+  ggtitle("PCA for sam – color by time") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+<!-- **Replication (day)** -->
+
+```{r pca-rep-tiss-mn, cache=TRUE}
+#| eval: false
+#| include: false
+#| layout-ncol: 2
+plotPCA(vsd.mean.leaf, intgroup = c("rep"), ntop=33000) +
+  ggtitle("PCA for leaf – color by replication (day)") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(vsd.mean.sam, intgroup = c("rep"), ntop=33000) +
+  ggtitle("PCA for sam – color by replication (day)") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+<!-- **Experiment** -->
+
+```{r pca-exp-tiss-mn, cache=TRUE}
+#| eval: false
+#| include: false
+#| layout-ncol: 2
+plotPCA(vsd.mean.leaf, intgroup = c("experiment"), ntop=33000) +
+  ggtitle("PCA for leaf – color by experiment") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(vsd.mean.sam, intgroup = c("experiment"), ntop=33000) +
+  ggtitle("PCA for sam – color by experiment") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+Neither of remaining factors (time, replication (day), experiment) are separating samples so they are not shown.
+
+**Inbred line, PC 2 and 3**
+
+It is noteworthy, that variance of PC3 is not very smaller than that of PC2.
+
+```{r pca23-line-mn, cache=TRUE}
+#| layout-ncol: 2
+plotPCA(vsd.mean.leaf, intgroup = c("line"), ntop=33000, pcs=2:3) +
+  ggtitle("PCA for leaf PC 2 & 3 – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(vsd.mean.sam, intgroup = c("line"), ntop=33000, pcs=2:3) +
+  ggtitle("PCA for sam PC 2 & 3 – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+**Inbred line, PC 3 and 4**
+
+PC4 explains 6% of variance in SAM and 8% in leaf.
+```{r pca34-line-mn, cache=TRUE}
+#| eval: false
+#| include: false
+#| layout-ncol: 2
+plotPCA(vsd.mean.leaf, intgroup = c("line"), ntop=33000, pcs=3:4) +
+  ggtitle("PCA for leaf PC 3 & 4 – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(vsd.mean.sam, intgroup = c("line"), ntop=33000, pcs=3:4) +
+  ggtitle("PCA for sam PC 3 & 4 – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+```

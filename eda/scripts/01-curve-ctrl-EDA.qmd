@@ -1,0 +1,641 @@
+---
+title: "Explorative Data Analysis - curve and control"
+format: html
+date: "2026-03-03"
+execute:
+  fig-format: png
+  fig.dpi: 600
+---
+
+Built with R version `r getRversion()`
+
+Exploratory analysis of joined curve and control data.
+
+Sampling:
+
+|exp|factor|values|
+|:---:|:---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+|curve|timepoint|1|2|3|4|5|6|7|8|9|10|11|12|
+||pool-time|1|1|1|1|2|2|2|2|3|3|3|3|
+||hour|18|20|22|24|2|4|6|8|10|12|14|16|
+|control|pool-time|1|1|1|1|2|2|2|2|3|3|3|3|
+||hours|18-01|18-01|18-01|18-01|02-09|02-09|02-09|02-09|10-17|10-17|10-17|10-17|
+
+# Data preparation
+
+## Environment cleaning and set-up
+
+```{r}
+#| output: false
+#| message: false
+# Set working directory
+# setwd("/media/mj/ANTIX-LIVE/project1-ctrl-stat/scripts")
+
+rm(list=ls())
+```
+
+
+```{r}
+#| eval: false
+#| output: false
+#| message: false
+# Install required packages
+## From Bioconductor
+if (!require("BiocManager", quietly = TRUE))
+    install.packages("BiocManager")
+
+BiocManager::install("GenomicRanges")
+BiocManager::install("DESeq2")
+BiocManager::install("genefilter")
+BiocManager::install("apeglm")
+
+## From CRAN
+install.packages("pheatmap")
+install.packages("RColorBrewer") # color palettes, somehow limited
+# Palettes
+# https://r-graph-gallery.com/38-rcolorbrewers-palettes.html
+install.packages("viridis")
+install.packages("PoiClaClu")
+install.packages("glmpca")
+install.packages("ggplot2")
+install.packages("dplyr")
+install.packages("paletteer") # more color palettes, including colorblind-friendly ones
+# Palettes
+# https://r-charts.com/color-palettes/
+```
+
+## Load data
+
+Loading of count data and metadata.
+```{r data-loading, cache=TRUE}
+#| output: false
+#| message: false
+
+# previously prepared range data
+library("GenomicRanges")
+load("../../../project1-stat/input-data/rdata/ranges.RDa")
+
+#----------------- Curve data --------------------------
+
+# After modifications transform counts to matrix for DESeq2
+
+# Curve count data
+curve.cts <- read.table("../../input-data/counts/counts-curve4r", sep="\t", header=T, row.names="Geneid")
+# check
+dim(curve.cts)
+curve.cts[1:5, 1:5]
+
+# Curve sample data
+curve.coldata=read.table("../../input-data/counts/coldata-curve4r", sep="\t", header=T, row.names=1)
+#check
+dim(curve.coldata)
+colnames(curve.coldata)
+class(curve.coldata)
+curve.coldata[1:5,]
+str(curve.coldata)
+
+# Make variable designating in-silico pooling
+library(dplyr)
+curve.coldata <- curve.coldata |>
+  mutate(time.pool = cut(timepoint,
+                     breaks = c(0, 4, 8, 12),
+                     labels = c(1, 2, 3),
+                     right = TRUE))
+
+#----------------- Control data --------------------------
+
+# After modifications transform counts to matrix for DESeq2
+
+# Control count data
+ctrl.cts <- read.table("../../../project1-ctrl-stat/input-data/counts/counts-ctrl4r", sep="\t", header=T, row.names="Geneid")
+# check
+dim(ctrl.cts)
+ctrl.cts[1:5, 1:5]
+
+# Control sample data
+ctrl.coldata=read.table("../../../project1-ctrl-stat/input-data/counts/coldata-ctrl4r", sep="\t", header=T, row.names=1)
+#check
+dim(ctrl.coldata)
+colnames(ctrl.coldata)
+class(ctrl.coldata)
+ctrl.coldata[1:5,]
+str(ctrl.coldata)
+```
+
+:::{.callout-important}
+Curve and control projects must be compatible. For this purpose in control project:
+- replication (rep) is changed to experiment
+- day is changed to replication (rep)
+- samples from the same time x experiment x line x tissue are biological replicates
+
+Joined data will be used for the first round of exploratory analysis.
+
+In the next step (other file) data for curve will be summarized by time.
+timepoints from the same "time" within replication will be averaged or summed.
+For this data exploratory analysis will be also performed.
+:::
+
+
+```{r data-compatible}
+#------------------- Make data compatible -----------------------
+library(dplyr)
+
+# Counts
+
+# Check if count rows are in concert
+all(rownames(curve.cts) %in% rownames(ctrl.cts))
+all(rownames(curve.cts) == rownames(ctrl.cts))
+
+# In both files colnames have the same format and could be the same, they require modification
+
+curve.cts2 <- curve.cts |>
+  rename_with(~ paste0("crv_", .))
+
+ctrl.cts2 <- ctrl.cts |>
+  rename_with(~ paste0("ctr_", .))
+
+# Transform accordingly the rownames of coldatas
+
+rownames(curve.coldata) <- paste0("crv_", rownames(curve.coldata))
+rownames(ctrl.coldata) <- paste0("ctr_", rownames(ctrl.coldata))
+
+# Check if files are in concert
+# Curve
+all(rownames(curve.coldata) %in% colnames(curve.cts2))
+all(rownames(curve.coldata) == colnames(curve.cts2))
+
+# Order is different - reorder count file
+curve.cts2 <- curve.cts2[, rownames(curve.coldata)]
+
+all(rownames(curve.coldata) %in% colnames(curve.cts2))
+all(rownames(curve.coldata) == colnames(curve.cts2))
+
+# Control
+all(rownames(ctrl.coldata) %in% colnames(ctrl.cts2))
+all(rownames(ctrl.coldata) == colnames(ctrl.cts2))
+
+# Order is different - reorder count file
+ctrl.cts2 <- ctrl.cts2[, rownames(ctrl.coldata)]
+
+all(rownames(ctrl.coldata) %in% colnames(ctrl.cts2))
+all(rownames(ctrl.coldata) == colnames(ctrl.cts2))
+
+# remove old objects
+rm(curve.cts, ctrl.cts, multiplot)
+
+# Make columns of coldatas compatible
+colnames(curve.coldata)
+colnames(ctrl.coldata)
+
+# Rearrange and rename for curve
+curve.coldata2 = curve.coldata |>
+  select(pool.plant:rep, id:time.pool) |>
+    rename(time = time.pool) |>
+      mutate(experiment = "curve")
+
+# Rearrange and rename for control
+ctrl.coldata2 = ctrl.coldata |>
+  mutate(timepoint = "", .after = line) |>
+    rename(experiment = rep,
+           rep = day) |>
+      select(pool.plant:timepoint, rep, id, Mreads, time, experiment)
+
+# check coldatas
+all(colnames(curve.coldata2) %in% colnames(ctrl.coldata2))
+all(colnames(curve.coldata2) == colnames(ctrl.coldata2))
+
+# check counts
+all(rownames(curve.cts2) %in% rownames(ctrl.cts2))
+all(rownames(curve.cts2) == rownames(ctrl.cts2))
+
+# cleanup
+rm(ctrl.coldata, curve.coldata)
+```
+
+```{r join}
+# Join both projects without modyfying curve data yet
+
+# coldata
+all.coldata=rbind(ctrl.coldata2, curve.coldata2)
+
+# bin Million of reads
+all.coldata$Mread_bin <- cut(all.coldata$Mreads, breaks = 6)  # 6 bins
+
+# make factors
+all.coldata <- all.coldata |>
+  mutate(across(c(tissue, line, rep, time, experiment, Mread_bin), as.factor))
+str(all.coldata)
+
+# counts
+all.cts = cbind(ctrl.cts2, curve.cts2)
+
+# check
+all(rownames(all.coldata) %in% colnames(all.cts))
+all(rownames(all.coldata) == colnames(all.cts))
+
+# save objects for later use
+save(ctrl.coldata2, curve.coldata2, ctrl.cts2, curve.cts2, file="rdata-saved/curve-ctrl_data.RDa")
+```
+
+# All-data level analysis
+
+## Create DEseq Data Set
+
+```{r dds, cache=TRUE}
+#| output: false
+#| message: false
+library("DESeq2")
+# create dataset, design included only for command completeness, different will be used
+all.dds=DESeqDataSetFromMatrix(countData=all.cts, colData=all.coldata, rowRanges=gzakresy, design= ~ tissue+line+time)
+```
+
+## Pre-filtering
+
+```{r filter, cache=TRUE}
+# keeping genes having at least 3 samples with a count of 10 or higher
+keep <- rowSums(counts(all.dds) >= 10) >= 3
+all.dds.f <- all.dds[keep,]
+dim(all.dds.f)
+
+# what percent of genes remained?
+100*(dim(all.dds.f)[1]/dim(all.dds)[1])
+```
+
+::: {.callout-important title="Advice from Peter Langfelder (WGCNA creator)"}
+I would normalize and transform the data using
+`varianceStabilizingTransformation` from `DESeq2`, then cluster samples
+and/or calculate latent factors such as principal components or
+Surrogate Variables (R package `sva`) and see whether sequencing depth
+has a large effect (whether it correlates with the leading latent
+factors). If it does not, I would not worry about it; if it does, you
+can try to adjust the data but it's questionable whether linear models
+are a suitable way to model the effect of sequencing depth that
+remains after normalization.
+:::
+
+## Normalization
+
+According to [post](https://www.biostars.org/p/459013/#459016) `varianceStabilizingTransformation` not `vst` is used. Design is provided here only because it is required in `dds` object. Here full data are explored but eventually it will be analyzed separately by tissue. Also, it makes no sense using `blind=FALSE` here.
+
+```{r normalize, cache=TRUE}
+all.vsd=varianceStabilizingTransformation(all.dds.f, blind=TRUE)
+```
+
+# Explorarive data analysis - all data
+
+```{r packages-visual}
+#| output: false
+#| message: false
+library(pheatmap)
+library(RColorBrewer)
+library(viridis)
+library(PoiClaClu)
+library(DESeq2)
+library(ggplot2)
+library(paletteer)
+```
+
+## Heatmaps
+
+```{r dists, cache=TRUE}
+#| output: false
+#| message: false
+sampleDists <- dist(t(assay(all.vsd)))
+sampleDistMatrix <- as.matrix( sampleDists )
+```
+
+### Basic heatmaps
+
+```{r heat-basic, fig.width=26, fig.height=24}
+#| eval: false
+rownames(sampleDistMatrix) <- paste(all.vsd$line, all.vsd$experiment) #paste( all.vsd$experiment, all.vsd$tissue, all.vsd$line, all.vsd$time, all.vsd$rep, sep = " - " )
+colnames(sampleDistMatrix) <- NULL
+colors <- colorRampPalette( rev(brewer.pal(9, "Blues")) )(255)
+png("heat.png", width=50, height=50, units="cm", res=150)
+pheatmap(sampleDistMatrix,
+         clustering_distance_rows = sampleDists,
+         clustering_distance_cols = sampleDists,
+         col = colors)
+dev.off()
+```
+
+### Heatmaps with color annotation
+
+**Tissue, inbred line, experiment**
+
+```{r heat-1, fig.width=12, fig.height=12, fig.dpi=600}
+# names
+rownames(sampleDistMatrix) <- colnames(all.vsd)
+colnames(sampleDistMatrix) <- colnames(all.vsd)
+
+# Przygotowanie adnotacji z posortowanymi timepoints
+annotation_col <- data.frame(
+  tiss = all.vsd$tissue,
+  line = all.vsd$line,
+  expt = all.vsd$experiment
+)
+rownames(annotation_col) <- colnames(all.vsd)
+
+# colors for experiments
+exp_colors <- c("#006666","#009999","#00CCCC","#FFE6CC")
+
+tiss_colors <- c("#9CCC65","#FFEE58")
+
+# Skonfiguruj nazwy kolorów
+exp_colors <- setNames(exp_colors, unique(all.vsd$experiment))
+
+tiss_colors <- setNames(tiss_colors, unique(all.vsd$tissue))
+
+# Skonfiguruj kolory adnotacji
+ann_colors <- list(
+  tiss = tiss_colors,
+  line = setNames(brewer.pal(length(unique(all.vsd$line)), "Accent"), unique(all.vsd$line)),
+  expt = exp_colors
+)
+
+# Kolory dla heatmapy
+heatmap_colors <- colorRampPalette(rev(brewer.pal(9, "Blues")))(255)
+
+# Kreowanie heatmapy
+pheatmap(sampleDistMatrix,
+         clustering_distance_rows = sampleDists,
+         clustering_distance_cols = sampleDists,
+         col = heatmap_colors,
+         annotation_col = annotation_col,
+         annotation_row = annotation_col,
+         annotation_colors = ann_colors,
+         show_rownames = FALSE,
+         show_colnames = FALSE)
+```
+Three or four a554 samples cluster with other lines. Tissues are not mixed. This is not visible in EDA of either control nor curve so it must be an effect of joining data. Few points of a554 are clearly more distant from the cluster than average. 
+See [01-curve-EDA.html](/media/mj/GLOWNY/project2-stat/eda/scripts/01-curve-EDA.html) and [01-ctrl-EDA.html](/media/mj/GLOWNY/project1-ctrl-stat/eda/scripts/01-ctrl-EDA.html). Overall a554 and s84 are close to each other in both tissues and projects.
+
+**Inbred line, replication (day)**
+
+```{r heat-2, fig.width=12, fig.height=12, fig.dpi=600}
+# names
+rownames(sampleDistMatrix) <- colnames(all.vsd)
+colnames(sampleDistMatrix) <- colnames(all.vsd)
+
+# Przygotowanie adnotacji z posortowanymi timepoints
+annotation_col <- data.frame(
+  line = all.vsd$line,
+  rep = all.vsd$rep
+)
+rownames(annotation_col) <- colnames(all.vsd)
+
+# colors for experiments
+rep_colors <- c("#CFCFCF","#A5ACAF","#414451")
+
+# Skonfiguruj nazwy kolorów
+rep_colors <- setNames(rep_colors, unique(all.vsd$rep))
+
+# Skonfiguruj kolory adnotacji
+ann_colors <- list(
+  line = setNames(brewer.pal(length(unique(all.vsd$line)), "Accent"), unique(all.vsd$line)),
+  rep = rep_colors
+)
+
+# Kolory dla heatmapy
+heatmap_colors <- colorRampPalette(rev(brewer.pal(9, "Blues")))(255)
+
+# Kreowanie heatmapy
+pheatmap(sampleDistMatrix,
+         clustering_distance_rows = sampleDists,
+         clustering_distance_cols = sampleDists,
+         col = heatmap_colors,
+         annotation_col = annotation_col,
+         annotation_row = annotation_col,
+         annotation_colors = ann_colors,
+         show_rownames = FALSE,
+         show_colnames = FALSE)
+```
+**Inbred line and binned million of reads**
+
+:::{.callout-note}
+Check of potential read-depth effect.
+:::
+
+```{r heat-3, fig.width=12, fig.height=12, fig.dpi=600}
+# names
+rownames(sampleDistMatrix) <- colnames(all.vsd)
+colnames(sampleDistMatrix) <- colnames(all.vsd)
+
+reads_bin = all.vsd$Mread_bin
+
+# Przygotowanie adnotacji z posortowanymi timepoints
+annotation_col <- data.frame(
+  line = all.vsd$line,
+  reads_bin = reads_bin
+)
+rownames(annotation_col) <- colnames(all.vsd)
+
+# Skonfiguruj nazwy kolorów
+readscolorsnames <- setNames(
+  viridis::viridis(6, option = "C"),  # options: "D", "C", "A", etc.
+  levels(reads_bin)
+)
+
+# Skonfiguruj kolory adnotacji
+ann_colors <- list(
+  line = setNames(brewer.pal(length(unique(all.vsd$line)), "Accent"), unique(all.vsd$line)),
+  reads_bin = readscolorsnames
+)
+
+# Kolory dla heatmapy
+heatmap_colors <- colorRampPalette(rev(brewer.pal(9, "Blues")))(255)
+
+# Kreowanie heatmapy
+pheatmap(sampleDistMatrix,
+         clustering_distance_rows = sampleDists,
+         clustering_distance_cols = sampleDists,
+         col = heatmap_colors,
+         annotation_col = annotation_col,
+         annotation_row = annotation_col,
+         annotation_colors = ann_colors,
+         show_rownames = FALSE,
+         show_colnames = FALSE)
+```
+
+Majority of samples fall into the first (lowest) bin. No pattern visible.
+
+<!-- ### Heatmaps with Poisson distance -->
+
+<!-- ::: {.callout-note} -->
+<!-- Heatmaps generated with Poisson distance does not show nothing new - they'll be hidden. -->
+<!-- ::: -->
+
+```{r dists-poi, cache=TRUE}
+#| eval: false
+#| output: false
+#| message: false
+poisd <- PoissonDistance(t(counts(all.dds.f)))
+samplePoisDistMatrix <- as.matrix( poisd$dd )
+```
+
+```{r poi-basic, fig.width=10, fig.height=10, fig.dpi=600}
+#| eval: false
+#| output: false
+#| message: false
+rownames(samplePoisDistMatrix) <- paste(all.vsd$line, all.vsd$experiment) #paste( all.vsd$experiment, all.vsd$tissue, all.vsd$line,
+colnames(samplePoisDistMatrix) <- NULL
+
+colors <- colorRampPalette( rev(brewer.pal(9, "Blues")) )(255)
+png("poi-basic.png", width=50, height=50, units="cm", res=150)
+pheatmap(samplePoisDistMatrix,
+         clustering_distance_rows = poisd$dd,
+         clustering_distance_cols = poisd$dd,
+         col = colors)
+dev.off()
+```
+
+### PCA plots
+
+**Tissue**
+
+Dataset is partitioned primarily by tissue
+```{r pca-tissue, cache=TRUE}
+plotPCA(all.vsd, intgroup = c("tissue"), ntop=33000) +
+  ggtitle("PCA – color by tissue") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+**Inbred line**
+
+Separation by line is also visible in PC2
+```{r pca-line, cache=TRUE}
+plotPCA(all.vsd, intgroup = c("line"), ntop=33000) +
+  ggtitle("PCA – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+Neither of remaining factors (timepoint, virtual pooling time, replication (day)) separate samples so the corresponding plots are not shown.
+
+```{r pca-rep, cache=TRUE}
+#| eval: false
+#| include: false
+plotPCA(all.vsd, intgroup = c("rep"), ntop=33000) +
+  ggtitle("PCA – color by replication (day)") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+```{r pca-time, cache=TRUE}
+#| eval: false
+#| include: false
+plotPCA(all.vsd, intgroup = c("time"), ntop=33000) +
+  ggtitle("PCA – color by time") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+```{r pca-exp, cache=TRUE}
+#| eval: false
+#| include: false
+plotPCA(all.vsd, intgroup = c("experiment"), ntop=33000) +
+  ggtitle("PCA – color by experiment") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+Experiment, time, and replication (day) do not separate samples so corresponding plots are not shown.
+
+# Splitting of data by tissue
+
+```{r split-data, cache=TRUE}
+# https://bioconductor.org/packages/devel/bioc/vignettes/SummarizedExperiment/inst/doc/SummarizedExperiment.html#subsetting
+all.vsd.leaf=all.vsd[, all.vsd$tissue == 'leaf']
+all.vsd.sam=all.vsd[, all.vsd$tissue == 'sam']
+
+# check
+dim(all.vsd.leaf)
+dim(all.vsd.sam)
+
+# environment cleanup
+keep <- c("all.vsd.sam", "all.vsd.leaf")
+rm(list = setdiff(ls(), keep))
+```
+
+## PCA plots by tissue
+
+**Inbred line**
+
+```{r pca-line-tiss, cache=TRUE}
+#| layout-ncol: 2
+plotPCA(all.vsd.leaf, intgroup = c("line"), ntop=33000) +
+  ggtitle("PCA for leaf – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(all.vsd.sam, intgroup = c("line"), ntop=33000) +
+  ggtitle("PCA for sam – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+a554 and s84 are close in both tissues with almost no distance in sam. Also the spread of a554 values in both tissues is apparent.
+
+<!-- **Time** -->
+
+```{r pca-time-tiss, cache=TRUE}
+#| eval: false
+#| include: false
+#| layout-ncol: 2
+plotPCA(all.vsd.leaf, intgroup = c("time"), ntop=33000) +
+  ggtitle("PCA for leaf – color by time") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(all.vsd.sam, intgroup = c("time"), ntop=33000) +
+  ggtitle("PCA for sam – color by time") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+<!-- **Replication (day)** -->
+
+```{r pca-rep-tiss, cache=TRUE}
+#| eval: false
+#| include: false
+#| layout-ncol: 2
+plotPCA(all.vsd.leaf, intgroup = c("rep"), ntop=33000) +
+  ggtitle("PCA for leaf – color by replication (day)") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(all.vsd.sam, intgroup = c("rep"), ntop=33000) +
+  ggtitle("PCA for sam – color by replication (day)") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+<!-- **Experiment** -->
+
+```{r pca-exp-tiss, cache=TRUE}
+#| eval: false
+#| include: false
+#| layout-ncol: 2
+plotPCA(all.vsd.leaf, intgroup = c("experiment"), ntop=33000) +
+  ggtitle("PCA for leaf – color by experiment") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(all.vsd.sam, intgroup = c("experiment"), ntop=33000) +
+  ggtitle("PCA for sam – color by experiment") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+Neither of remaining factors (time, replication (day), experiment) are separating samples so they are not shown.
+
+**Inbred line, PC 2 and 3**
+
+It is noteworthy, that variance of PC3 is not very smaller than that of PC2.
+
+```{r pca23-line, cache=TRUE}
+#| layout-ncol: 2
+plotPCA(all.vsd.leaf, intgroup = c("line"), ntop=33000, pcs=2:3) +
+  ggtitle("PCA for leaf PC 2 & 3 – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(all.vsd.sam, intgroup = c("line"), ntop=33000, pcs=2:3) +
+  ggtitle("PCA for sam PC 2 & 3 – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
+
+**Inbred line, PC 3 and 4**
+
+PC4 explains 8% of variance in SAM and 7% in leaf.
+```{r pca34-line, cache=TRUE}
+#| layout-ncol: 2
+plotPCA(all.vsd.leaf, intgroup = c("line"), ntop=33000, pcs=3:4) +
+  ggtitle("PCA for leaf PC 3 & 4 – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+plotPCA(all.vsd.sam, intgroup = c("line"), ntop=33000, pcs=3:4) +
+  ggtitle("PCA for sam PC 3 & 4 – color by inbred line") +
+  theme(plot.title = element_text(hjust = 0.5))
+```
