@@ -1,0 +1,334 @@
+---
+title: "Statistical analysis - mean of curve and control, leaf"
+format: html
+date: "2026-03-11"
+execute:
+  echo: false
+  fig-format: png
+  fig.dpi: 600
+---
+
+Built with R version `r getRversion()`
+
+Statistical analysis of joined curve and control data. Mean of timepoint data by pool-time in curve. This code uses data generated in [01-curveSummary-ctrl-EDA.qmd](../../eda/scripts/01-curveSummary-ctrl-EDA.qmd). Comparison point-by-point is performed here.
+
+`DESeq2` package will be used [@loveModeratedEstimationFold2014].
+
+Sampling:
+
+|exp|factor|values|
+|:---:|:---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+|curve|timepoint|1|2|3|4|5|6|7|8|9|10|11|12|
+||pool-time|1|1|1|1|2|2|2|2|3|3|3|3|
+||hour|18|20|22|24|2|4|6|8|10|12|14|16|
+|control|pool-time|1|1|1|1|2|2|2|2|3|3|3|3|
+||hours|18-01|18-01|18-01|18-01|02-09|02-09|02-09|02-09|10-17|10-17|10-17|10-17|
+
+# Data preparation
+
+## Environment cleaning and set-up
+
+```{r}
+#| output: false
+#| message: false
+# Set working directory
+# setwd("/media/mj/ANTIX-LIVE/project1-ctrl-stat/scripts")
+
+rm(list=ls())
+```
+
+
+```{r}
+#| eval: false
+#| output: false
+#| message: false
+# Install required packages
+## From Bioconductor
+if (!require("BiocManager", quietly = TRUE))
+    install.packages("BiocManager")
+
+BiocManager::install("GenomicRanges")
+BiocManager::install("DESeq2")
+BiocManager::install("genefilter")
+BiocManager::install("apeglm")
+
+## From CRAN
+install.packages("pheatmap")
+install.packages("RColorBrewer") # color palettes, somehow limited
+# Palettes
+# https://r-graph-gallery.com/38-rcolorbrewers-palettes.html
+install.packages("viridis")
+install.packages("PoiClaClu")
+install.packages("glmpca")
+install.packages("ggplot2")
+install.packages("dplyr")
+install.packages("paletteer") # more color palettes, including colorblind-friendly ones
+# Palettes
+# https://r-charts.com/color-palettes/
+```
+
+## Load data
+
+Loading of count data and metadata.
+```{r}
+load("../../../../eda/scripts/rdata-saved/curve-ctrl_MEAN_data.RDa")
+library("GenomicRanges")
+load("../../../../../project1-stat/input-data/rdata/ranges.RDa")
+```
+
+## Subset leaf data
+
+Subsetting is done at the level of raw data (counts and coldata).
+```{r subset leaf data}
+# subset coldata to contain only leaf data
+coldata.leaf=subset(coldata.mean2, tissue=="leaf")
+
+# check
+dim(coldata.leaf)
+
+# vector of sample names to keep - needed to select columns from count file
+keep.leaf=rownames(coldata.leaf)
+
+# check - only samples named "l..." should remain
+keep.leaf
+length(keep.leaf)
+
+# subsetting counts
+cts.leaf=subset(cts.mean2, select=keep.leaf)
+
+# check
+dim(cts.leaf)
+colnames(cts.leaf)
+
+# Check if counts and coldata are in concert
+all(rownames(coldata.leaf) %in% colnames(cts.leaf))
+all(rownames(coldata.leaf) == colnames(cts.leaf))
+```
+
+## Create DESeq2 object for leaf only
+
+```{r create DESeq2 object, cache=TRUE}
+library("DESeq2")
+#| output: false
+#| message: false
+
+# make grouping variable for use in model
+library(dplyr)
+coldata.leaf2 = coldata.leaf |>
+  mutate(group = paste0(substr(line, 1, 2), '.',
+                        substr(time, 1, 1), '.',
+                        substr(experiment, 1, 1))) |>
+  mutate(across(c(group), as.factor))
+
+dds=DESeqDataSetFromMatrix(countData=cts.leaf, colData=coldata.leaf2, rowRanges=gzakresy, design= ~ 0 + group)
+
+```
+
+## Pre-filtering
+
+```{r pre-filtering, cache=TRUE}
+# at least 3 samples with a count of 10 or higher
+keep <- rowSums(counts(dds) >= 10) >= 3
+dds.f <- dds[keep,]
+
+# check
+dim(dds.f)
+
+# what percent of genes remained?
+100*(dim(dds.f)[1]/dim(dds)[1])
+```
+
+## Test
+
+```{r test}
+# parallelization setup
+## otherwise test runs very long
+
+library("BiocParallel")
+register(MulticoreParam(8))
+
+# reduced model excludes all terms with "experiment"
+dds.f <- DESeq(dds.f, parallel = TRUE)
+
+# remove everything except for the DESeq2 object with results
+rm(list= ls()[!(ls() %in% c('dds.f'))])
+```
+
+```{r contrasts}
+# using log fold change shrinkage (substitutes results function)
+# function DON'T provide parallelization for ashr method.
+# At the same time apeglm cannot be used because it doesn't support contrasts.
+
+# vector of lines and times
+
+lines = c("a5", "s0", "s8", "s3")
+
+times = c("1", "2", "3")
+
+for (line in lines){
+  for (time in times){
+  
+    # Names from resultsNames
+    
+    ctrl1 <- paste0("group", line, ".", time, ".1")
+    ctrl2 <- paste0("group", line, ".", time, ".2")
+    ctrl3 <- paste0("group", line, ".", time, ".3")
+    
+    curve <- paste0("group", line, ".", time, ".c") # data for "curve" experiment as reference
+    
+    # Names for result objects
+    
+    res_1c <- paste0(line, time, ".1c")
+    res_2c <- paste0(line, time, ".2c")
+    res_3c <- paste0(line, time, ".3c")
+    
+    ## ctrl1 vs curve
+    
+    res=lfcShrink(dds.f, contrast=list(ctrl1, curve), type="ashr")
+    
+    # Check
+    summary(res)
+    
+    # Save object to .GlobalEnv
+    assign(res_1c, res, envir = .GlobalEnv)
+    
+    ## ctrl2 vs curve
+    
+    res=lfcShrink(dds.f, contrast=list(ctrl2, curve), type="ashr")
+    
+    # Check
+    summary(res)
+    
+    # Save object to .GlobalEnv
+    assign(res_2c, res, envir = .GlobalEnv)
+    
+    ## ctrl3 vs curve
+    
+    res=lfcShrink(dds.f, contrast=list(ctrl3, curve), type="ashr")
+    
+    # Check
+    summary(res)
+    
+    # Save object to .GlobalEnv
+    assign(res_3c, res, envir = .GlobalEnv)
+  }
+}
+```
+
+```{r save}
+to_save <- ls(pattern = "\\.[123]c$")
+# check
+to_save
+
+# saving
+save(list = to_save, file="../rdata-saved/sigs-mean-leaf-pbp.RDa")
+```
+## TU SKOŃCZYŁEM
+
+```{r filter005}
+# filter results for adjusted p-value < 0.05
+# this in fact could be done in the loop above, but I'll not repeat it because it runs too long.
+library(DESeq2)
+
+# load data if code is rerunned
+load("../rdata-saved/sigs-mean-leaf-pbp.RDa")
+
+original_names <- grep("^[as].*[123]c$", ls(), value = TRUE)
+
+invisible(
+  lapply(original_names, function(name) {
+    obj <- get(name)
+
+    sig_name <- paste0(name, "_5")
+    
+    res <- obj[which(obj$padj < 0.05), ]
+    assign(sig_name, res, envir = .GlobalEnv)
+  })
+)
+
+# cleanup
+rm(list=original_names)
+```
+
+```{r join}
+# !! "unquoting" operator enforces immediate evaluation of the left-side variable inside the function.
+# := "glue" operator (frequently used instead of = in rename), allows dynamical mapping of columns' names.
+
+library(dplyr)
+library(tibble)
+in_names <- ls(pattern = "_5$")
+
+new_fc <- data.frame(Name = character())
+
+for (name in in_names) {
+  in_obj=as.data.frame(get(name))
+  fc = in_obj |>
+    rownames_to_column("Name") |>
+      select(Name,
+             log2FoldChange
+      ) |>
+      rename(!!name := log2FoldChange)
+  new_fc = full_join(new_fc, fc, by = join_by(Name))
+}
+```
+
+Chose genes significant at padj <= 0.05 with log2 fold change > 1 or < -1
+
+```{r filter005log2}
+invisible(library(DESeq2))
+
+# clean workspace
+rm(list=ls())
+
+# load data if code is reruned
+load("../rdata-saved/sigs-mean-leaf-pbp.RDa")
+
+original_names <- ls(pattern = "^[as].*[123]c$")
+
+invisible(
+  lapply(original_names, function(name) {
+    obj <- get(name)
+
+    sig_name <- paste0(name, "_5fc1")
+    
+    res <- subset(obj, padj < 0.05 & abs(log2FoldChange) > 1)
+    assign(sig_name, res, envir = .GlobalEnv)
+  })
+)
+
+# cleanup
+rm(list=original_names)
+```
+
+```{r join-fc1}
+# !! "unquoting" operator enforces immediate evaluation of the left-side variable inside the function.
+# := "glue" operator (frequently used instead of = in rename), allows dynamical mapping of columns' names.
+
+
+  
+invisible(library(dplyr))
+invisible(library(tibble))
+
+in_names <- ls(pattern = "_5fc1")
+
+new_fc1 <- data.frame(Name = character())
+
+for (name in in_names) {
+  in_obj=as.data.frame(get(name))
+  fc = in_obj |>
+    rownames_to_column("Name") |>
+      select(Name,
+             log2FoldChange
+      ) |>
+      rename(!!name := log2FoldChange)
+  new_fc1 = full_join(new_fc1, fc, by = join_by(Name))
+}
+```
+
+Taking into consideration two conditions it turned out that there is 3886 significant genes for 32676
+
+```{r}
+3162 / 28062
+```
+
+## References

@@ -159,6 +159,8 @@ save(coldata.sum2, cts.sum2, file="rdata-saved/curve-ctrl_SUM_data.RDa")
 ```
 
 ```{r dds-MEAN}
+#| include: false
+#| output: false
 # Join both projects without modyfying curve data yet
 cts.mean = counts(curve.dds.mean)
 coldata.mean = as.data.frame(colData(curve.dds.mean))

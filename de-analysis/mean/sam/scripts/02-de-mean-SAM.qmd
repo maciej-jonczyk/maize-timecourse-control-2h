@@ -1,0 +1,148 @@
+---
+title: "Statistical analysis - mean of curve and control, SAM"
+format: html
+date: "2026-03-09"
+execute:
+  echo: false
+  fig-format: png
+  fig.dpi: 600
+---
+
+Built with R version `r getRversion()`
+
+Statistical analysis of joined curve and control data. Summed timepoint data by pool-time in curve. This code uses data generated in [01-curveSummary-ctrl-EDA.qmd](../../eda/scripts/01-curveSummary-ctrl-EDA.qmd).
+
+`DESeq2` package will be used [@loveModeratedEstimationFold2014].
+
+Sampling:
+
+|exp|factor|values|
+|:---:|:---|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|--:|
+|curve|timepoint|1|2|3|4|5|6|7|8|9|10|11|12|
+||pool-time|1|1|1|1|2|2|2|2|3|3|3|3|
+||hour|18|20|22|24|2|4|6|8|10|12|14|16|
+|control|pool-time|1|1|1|1|2|2|2|2|3|3|3|3|
+||hours|18-01|18-01|18-01|18-01|02-09|02-09|02-09|02-09|10-17|10-17|10-17|10-17|
+
+# Data preparation
+
+## Environment cleaning and set-up
+
+```{r}
+#| output: false
+#| message: false
+# Set working directory
+# setwd("/media/mj/ANTIX-LIVE/project1-ctrl-stat/scripts")
+
+rm(list=ls())
+```
+
+
+```{r}
+#| eval: false
+#| output: false
+#| message: false
+# Install required packages
+## From Bioconductor
+if (!require("BiocManager", quietly = TRUE))
+    install.packages("BiocManager")
+
+BiocManager::install("GenomicRanges")
+BiocManager::install("DESeq2")
+BiocManager::install("genefilter")
+BiocManager::install("apeglm")
+
+## From CRAN
+install.packages("pheatmap")
+install.packages("RColorBrewer") # color palettes, somehow limited
+# Palettes
+# https://r-graph-gallery.com/38-rcolorbrewers-palettes.html
+install.packages("viridis")
+install.packages("PoiClaClu")
+install.packages("glmpca")
+install.packages("ggplot2")
+install.packages("dplyr")
+install.packages("paletteer") # more color palettes, including colorblind-friendly ones
+# Palettes
+# https://r-charts.com/color-palettes/
+```
+
+## Load data
+
+Loading of count data and metadata.
+```{r}
+load("../../../../eda/scripts/rdata-saved/curve-ctrl_MEAN_data.RDa")
+library("GenomicRanges")
+load("../../../../../project1-stat/input-data/rdata/ranges.RDa")
+```
+
+## Subset SAM data
+
+Subsetting is done at the level of raw data (counts and coldata).
+```{r subset sam data}
+# subset coldata to contain only sam data
+coldata.sam=subset(coldata.mean2, tissue=="sam")
+
+# check
+dim(coldata.sam)
+
+# vector of sample names to keep - needed to select columns from count file
+keep.sam=rownames(coldata.sam)
+
+# check - only samples named "l..." should remain
+keep.sam
+length(keep.sam)
+
+# subsetting counts
+cts.sam=subset(cts.mean2, select=keep.sam)
+
+# check
+dim(cts.sam)
+colnames(cts.sam)
+
+# Check if counts and coldata are in concert
+all(rownames(coldata.sam) %in% colnames(cts.sam))
+all(rownames(coldata.sam) == colnames(cts.sam))
+```
+
+## Create DESeq2 object for leaf only
+
+```{r create DESeq2 object, cache=TRUE}
+library("DESeq2")
+#| output: false
+#| message: false
+
+dds=DESeqDataSetFromMatrix(countData=cts.sam, colData=coldata.sam, rowRanges=gzakresy, design= ~ line + time + experiment + line:time + line:experiment + time:experiment)
+
+```
+
+## Pre-filtering
+
+```{r pre-filtering, cache=TRUE}
+# at least 3 samples with a count of 10 or higher
+keep <- rowSums(counts(dds) >= 10) >= 3
+dds.f <- dds[keep,]
+
+# check
+dim(dds.f)
+
+# what percent of genes remained?
+100*(dim(dds.f)[1]/dim(dds)[1])
+```
+
+## Test
+
+```{r test}
+# parallelization setup
+## otherwise test runs very long
+
+library("BiocParallel")
+register(MulticoreParam(10))
+
+# reduced model excludes all terms with "experiment"
+dds.f <- DESeq(dds.f, test="LRT", reduced = ~ line + time + line:time, parallel = TRUE)
+
+res <- results(dds.f, alpha=0.05)
+```
+
+## References

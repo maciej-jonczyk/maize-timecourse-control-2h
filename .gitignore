@@ -23,9 +23,15 @@ input-data/**
 **/*.eps
 **/*.zip
 **/.Rproj.user
-**/.RData
+**/*.RData
+**/*.RDa
 **/.Rhistory
 **/.RDataTmp
+
+# log and data files
+**/*.log
+**/*.txt
+**/*.csv
 
 # graphic files
 **/*.png
